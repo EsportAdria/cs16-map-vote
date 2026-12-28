@@ -1435,6 +1435,7 @@ public vote_startDirector(bool:forced)
 	if (!g_otherMapCnt)
 	{
 		client_print(0, print_chat, "%L", LANG_PLAYER, "GAL_VOTE_NOMAPS");
+		g_voteStatus &= ~VOTE_IS_EARLY;
 		vote_resetStats();
 		return;
 	}
@@ -2303,7 +2304,7 @@ map_extend()
 	// reset the "rtv wait" time, taking into consideration the map extension
 	if (g_rtvWait)
 	{
-		g_rtvWait = get_cvar_float("mp_timelimit") + g_rtvWait;
+		g_rtvWait = map_getMinutesElapsed() + get_pcvar_float(cvar_rtvWait);
 	}	
 
 	// do that actual map extension
@@ -2504,8 +2505,8 @@ public map_change()
 
 Float:map_getMinutesElapsed()
 {
-	dbg_log(2, "%32s mp_timelimit: %f", "map_getMinutesElapsed(in/out)", get_cvar_float("mp_timelimit"));		
-	return get_cvar_float("mp_timelimit") - (float(get_timeleft()) / 60.0);
+	// not from the time left: that starts again when the round is restarted
+	return get_gametime() / 60.0;
 }
 
 public vote_rock(id)
