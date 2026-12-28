@@ -10,7 +10,7 @@ This is [Galileo](https://github.com/fysiks1/amxx-galileo) 3.1.0 by Brad Jones a
 | --- | --- |
 | `!rtv` or `rtv` | ask for a map vote now |
 | `!nominate` or `nominate` | choose a map for the vote from a menu |
-| `!nominate de_nuke` or `!nominate nuke` | put that map in the vote; the same again with `cancel` takes it out |
+| `!nominate de_nuke` or `!nominate nuke` | put that map in the vote; `cancel de_nuke` takes it out |
 | `!noms` | maps in the vote so far |
 | `nextmap`, `recentmaps` | next map, maps played before |
 
@@ -26,6 +26,7 @@ The maps are the ones chosen for the server in the panel (`mapcycle.txt`).
 - A short map list keeps up to three maps in the vote, whatever the number of recent maps to leave out is.
 - Until a vote decides, the next map is the next one in the list, so a server with only bots moves on.
 - The game ends the map when the time is up. Before, a lone player lost the last two minutes, and the time limit was switched off to wait for a new round, which Deathmatch never has.
+- After `!rtv` players may also vote to stay, and a second `!rtv` cannot restart a running vote.
 - Nominations can no longer run out of slots, and a leaving player's nomination is announced with the right map.
 
 ## Build

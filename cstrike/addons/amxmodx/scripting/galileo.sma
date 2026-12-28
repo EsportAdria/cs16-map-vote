@@ -1087,19 +1087,19 @@ nomination_attempt(id, nomination[]) // (playerName[], &phraseIdx, matchingSegme
 	g_nominationMatchesMenu[id] = menu_create("Nominate Map", "nomination_handleMatchChoice");
 	
 	// gather all maps that match the nomination
-	new mapIdx, nominationMap[32], matchCnt = 0, matchIdx = -1, info[1], choice[64], disabledReason[16];
+	new mapIdx, nominationMap[32], matchCnt = 0, matchIdx = -1, info[6], choice[64], disabledReason[16];
 	for (mapIdx = 0; mapIdx < g_nominationMapCnt && matchCnt <= MAX_NOM_MATCH_CNT; ++mapIdx)
 	{
 		ArrayGetString(g_nominationMap, mapIdx, nominationMap, charsmax(nominationMap));
 		
-		if (contain(nominationMap, nomination) > -1)
+		if (!nomination[0] || contain(nominationMap, nomination) > -1)
 		{
 			matchCnt++;
 			matchIdx = mapIdx;	// store in case this is the only match
 			
 			// there may be a much better way of doing this, but I didn't feel like 
 			// storing the matches and mapIdx's only to loop through them again
-			info[0] = mapIdx;
+			num_to_str(mapIdx, info, charsmax(info));
 
 			// in most cases, the map will be available for selection, so assume that's the case here
 			disabledReason[0] = 0;
@@ -1154,12 +1154,12 @@ public nomination_handleMatchChoice(id, menu, item)
 	if( item < 0 ) return PLUGIN_CONTINUE;
  
 	// Get item info
-	new mapIdx, info[1];
+	new mapIdx, info[6];
 	new access, callback;
  
-	menu_item_getinfo(g_nominationMatchesMenu[id], item, access, info, 1, _, _, callback);
+	menu_item_getinfo(g_nominationMatchesMenu[id], item, access, info, charsmax(info), _, _, callback);
  
-	mapIdx = info[0];
+	mapIdx = str_to_num(info);
 	map_nominate(id, mapIdx);
  
 	return PLUGIN_HANDLED;
@@ -1893,9 +1893,8 @@ public vote_display(arg[3])
 		
 		new voteCnt;
 
-		new allowStay = (g_voteStatus & VOTE_IS_EARLY);
-
 		new isRunoff = (g_voteStatus & VOTE_IS_RUNOFF);
+		new bool:allowStay = (g_voteStatus & VOTE_IS_EARLY) && (!isRunoff || g_choiceCnt == 1);
 		new bool:allowExtend = !allowStay && ((isRunoff && g_choiceCnt == 1) || (!(g_voteStatus & VOTE_FORCED) && !isRunoff && map_mayExtend()));
 		if (get_cvar_num("gal_debug") & 4)
 		{
@@ -1926,7 +1925,7 @@ public vote_display(arg[3])
 		if (allowExtend || allowStay)
 		{
 			// if it's not a runoff vote, add a space between the maps and the additional option
-			if (g_voteStatus & VOTE_IS_RUNOFF == 0)
+			if (!isRunoff)
 			{
 				charCnt += formatex(voteStatus[charCnt], charsmax(voteStatus)-charCnt, "^n");
 			}
@@ -2240,7 +2239,8 @@ public vote_expire()
 				vote_resetStats();
 				
 				// no longer is an early vote
-				g_voteStatus &= ~VOTE_IS_EARLY;		
+				g_voteStatus &= ~(VOTE_IS_EARLY | VOTE_FORCED | VOTE_IS_RUNOFF);
+				g_rtvWait = map_getMinutesElapsed() + floatmax(get_pcvar_float(cvar_rtvWait), 1.0);
 			}
 			else
 			{
@@ -2510,6 +2510,19 @@ Float:map_getMinutesElapsed()
 
 public vote_rock(id)
 {
+	// rocks can only be made if a vote isn't already in progress
+	if (g_voteStatus & VOTE_IN_PROGRESS)
+	{
+		client_print(id, print_chat, "%L", id, "GAL_ROCK_FAIL_INPROGRESS");
+		return;
+	}
+	// and if the outcome of the vote hasn't already been determined
+	else if (g_voteStatus & VOTE_IS_OVER)
+	{
+		client_print(id, print_chat, "%L", id, "GAL_ROCK_FAIL_VOTEOVER");
+		return;
+	}
+	
 	// if an early vote is pending, don't allow any rocks
 	if (g_voteStatus & VOTE_IS_EARLY)
 	{
@@ -2522,6 +2535,7 @@ public vote_rock(id)
 	// if the player is the only one on the server, bring up the vote immediately
 	if (get_realplayersnum() == 1 && minutesElapsed > floatmin(2.0, g_rtvWait))
 	{
+		g_voteStatus |= VOTE_IS_EARLY;
 		vote_startDirector(true);
 		return;
 	}
@@ -2536,19 +2550,6 @@ public vote_rock(id)
 		}
 	}
 
-	// rocks can only be made if a vote isn't already in progress
-	if (g_voteStatus & VOTE_IN_PROGRESS)
-	{
-		client_print(id, print_chat, "%L", id, "GAL_ROCK_FAIL_INPROGRESS");
-		return;
-	}
-	// and if the outcome of the vote hasn't already been determined
-	else if (g_voteStatus & VOTE_IS_OVER)
-	{
-		client_print(id, print_chat, "%L", id, "GAL_ROCK_FAIL_VOTEOVER");
-		return;
-	}
-	
 	// determine how many total rocks are needed
 	new rocksNeeded = vote_getRocksNeeded();
 
@@ -2576,7 +2577,8 @@ public vote_rock(id)
 		// announce that the vote has been rocked
 		client_print(0, print_chat, "%L", LANG_PLAYER, "GAL_ROCK_ENOUGH");
 
-		// start up the vote director 
+		// start up the vote director, players may also vote to stay
+		g_voteStatus |= VOTE_IS_EARLY;
 		vote_startDirector(true);
 	}
 	else
@@ -2820,7 +2822,7 @@ public client_connect(id)
 
 public client_putinserver(id)
 {
-	if ((g_voteStatus & VOTE_IS_EARLY) && !is_user_bot(id) && !is_user_hltv(id))
+	if ((g_voteStatus & VOTE_IS_EARLY) && !(g_voteStatus & VOTE_FORCED) && !is_user_bot(id) && !is_user_hltv(id))
 	{
 		set_task(20.0, "srv_announceEarlyVote", id);
 	}
