@@ -2505,10 +2505,8 @@ public map_change()
 
 Float:map_getMinutesElapsed()
 {
-	dbg_log(2, "%32s mp_timelimit: %f", "map_getMinutesElapsed(in/out)", get_cvar_float("mp_timelimit"));		
-	new Float:limit = get_cvar_float("mp_timelimit");
-	// without a limit there is no time left to count back from
-	return limit > 0.0 ? limit - (float(get_timeleft()) / 60.0) : get_gametime() / 60.0;
+	// not from the time left: that starts again when the round is restarted
+	return get_gametime() / 60.0;
 }
 
 public vote_rock(id)
