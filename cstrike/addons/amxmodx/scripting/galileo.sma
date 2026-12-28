@@ -1,6 +1,10 @@
 #include <amxmodx>
 #include <amxmisc>
 
+// Changed by EsportAdria, see README.md. Galileo is by Brad Jones and Fysiks, GPLv3.
+
+#include <json>
+
 #define TASKID_EMPTYSERVER	98176977
 #define TASKID_REMINDER			52691153
 
@@ -67,12 +71,13 @@ new bool:g_wasLastRound = false;
 new g_mapPrefix[MAX_PREFIX_CNT][16], g_mapPrefixCnt = 1;
 new g_currentMap[MAX_MAPNAME_LEN+1], Float:g_originalTimelimit = TIMELIMIT_NOT_SET;
 
-new g_PlayerNominations[PLAYER_DIMENSION_SIZE][MAX_NOMINATION_CNT], g_iNominatedMapsMaxIndex, g_nominationMatchesMenu[PLAYER_DIMENSION_SIZE];
+new g_PlayerNominations[PLAYER_DIMENSION_SIZE][MAX_NOMINATION_CNT], g_nominationMatchesMenu[PLAYER_DIMENSION_SIZE];
 enum MapTally {
 	MapID,
 	Tally
 }
-new g_NominatedMaps[50][MapTally]
+// One slot per possible nomination, so they cannot run out.
+new g_NominatedMaps[PLAYER_DIMENSION_SIZE * MAX_NOMINATION_CNT][MapTally]
 #define IsValidNomination(%1) (g_NominatedMaps[%1][MapID] >= 0 && g_NominatedMaps[%1][Tally] > 0)
 
 //new g_nonOverlapHudSync;
@@ -119,6 +124,11 @@ new cvar_runoffEnabled, cvar_runoffDuration;
 new cvar_voteStatus, cvar_voteStatusType;
 new cvar_soundsMute;
 new g_pNomBonusDivisor;
+
+// Settings of configs/map_vote.json that Galileo has no cvar for.
+new g_voteStart, g_extends;
+// Maps in the cycle besides the one being played.
+new g_otherMapCnt;
 
 public plugin_init()
 {
@@ -271,8 +281,16 @@ public plugin_cfg()
 	formatex(DIR_CONFIGS[get_configsdir(DIR_CONFIGS, charsmax(DIR_CONFIGS))], charsmax(DIR_CONFIGS), "/galileo");
 	formatex(DIR_DATA[get_datadir(DIR_DATA, charsmax(DIR_DATA))], charsmax(DIR_DATA), "/galileo");
 
-	server_cmd("exec %s/galileo.cfg", DIR_CONFIGS);
-	server_exec();
+	if (!dir_exists(DIR_DATA))
+	{
+		mkdir(DIR_DATA);
+	}
+
+	// AMX Mod X's own vote and map change would run beside this one.
+	pause("ac", "mapchooser.amxx");
+	pause("ac", "nextmap.amxx");
+
+	settings_load();
 
 	if (colored_menus())
 	{
@@ -288,6 +306,18 @@ public plugin_cfg()
 //	g_nonOverlapHudSync = CreateHudSyncObj();
 	g_fillerMap = ArrayCreate(32);
 	g_nominationMap = ArrayCreate(32);
+
+	new Array:cycle = ArrayCreate(32);
+	new cycleCnt = map_populateList(cycle, "mapcycle.txt"), cycleMap[32];
+	for (new idx = 0; idx < cycleCnt; ++idx)
+	{
+		ArrayGetString(cycle, idx, cycleMap, charsmax(cycleMap));
+		g_otherMapCnt += equali(cycleMap, g_currentMap) ? 0 : 1;
+	}
+	ArrayDestroy(cycle);
+
+	// A short list must still leave up to three maps to choose from.
+	set_pcvar_num(cvar_banRecent, clamp(get_pcvar_num(cvar_banRecent), 0, max(0, min(g_otherMapCnt - 3, MAX_RECENT_MAP_CNT))));
 
 	// initialize nominations table
 	nomination_clearAll();
@@ -355,24 +385,9 @@ public vote_setupEnd()
 	
 	g_originalTimelimit = get_cvar_float("mp_timelimit");
 	
-	new nextMap[32];
-	if (get_pcvar_num(cvar_endOfMapVote))
-	{
-		formatex(nextMap, charsmax(nextMap), "%L", LANG_SERVER, "GAL_NEXTMAP_UNKNOWN");
-	}
-	else
-	{
-		g_mapCycle = ArrayCreate(32);
-		map_populateList(g_mapCycle, "mapcycle.txt");
-		map_getNext(g_mapCycle, g_currentMap, nextMap);
-	}
-	map_setNext(nextMap);
-	
-	// as long as the time limit isn't set to 0, we can manage the end of the map automatically
-	if (g_originalTimelimit)
-	{
-		set_task(15.0, "vote_manageEnd", _, _, _, "b");
-	}
+	map_setNextInCycle();
+
+	set_task(5.0, "vote_manageEnd", _, _, _, "b");
 	
 	dbg_log(2, "%32s mp_timelimit: %f  g_originalTimelimit: %f", "vote_setupEnd(out)", get_cvar_float("mp_timelimit"), g_originalTimelimit);
 }
@@ -482,20 +497,34 @@ map_setNext(nextMap[])
 	}
 }
 
+// Until a vote decides, the next map is the next one in the cycle.
+map_setNextInCycle()
+{
+	new nextMap[32];
+	if (g_mapCycle == Invalid_Array)
+	{
+		g_mapCycle = ArrayCreate(32);
+	}
+	if (map_populateList(g_mapCycle, "mapcycle.txt"))
+	{
+		map_getNext(g_mapCycle, g_currentMap, nextMap);
+	}
+	else
+	{
+		copy(nextMap, charsmax(nextMap), g_currentMap);
+	}
+	map_setNext(nextMap);
+}
+
 public vote_manageEnd()
 {
-	new secondsLeft = get_timeleft();	
-	
-	// are we ready to start an "end of map" vote?
-	if (secondsLeft < 150 && secondsLeft > 90 && !g_pauseMapEndVoteTask && get_pcvar_num(cvar_endOfMapVote) && !get_pcvar_num(cvar_emptyCycle))
+	new secondsLeft = get_timeleft();
+
+	// The vote needs its countdown, the menu and the result before the map ends. The game ends the map itself.
+	if (secondsLeft <= g_voteStart && secondsLeft > get_pcvar_num(cvar_voteDuration) + 20 && !g_pauseMapEndVoteTask
+		&& get_pcvar_num(cvar_endOfMapVote) && g_otherMapCnt && get_realplayersnum())
 	{
 		vote_startDirector(false);
-	}
-	
-	// are we managing the end of the map?
-	if (secondsLeft < 20 && !g_pauseMapEndManagerTask)
-	{
-		map_manageEnd();
 	}
 }
 
@@ -570,7 +599,14 @@ public cmd_nextmap(id)
 {
 	new map[32];
 	get_cvar_string("amx_nextmap", map, charsmax(map));
-	client_print(0, print_chat, "%L %s", LANG_PLAYER, "NEXT_MAP", map);
+	if (g_voteStatus & VOTE_IS_OVER || !get_pcvar_num(cvar_endOfMapVote) || !g_otherMapCnt)
+	{
+		client_print(0, print_chat, "%L %s", LANG_PLAYER, "NEXT_MAP", map);
+	}
+	else
+	{
+		client_print(0, print_chat, "%L %L", LANG_PLAYER, "NEXT_MAP", LANG_PLAYER, "GAL_NEXTMAP_UNKNOWN");
+	}
 	return PLUGIN_CONTINUE;
 }
 
@@ -873,7 +909,8 @@ public map_manageEnd()
 			//set_task(1.0, "intermission_displayTimer", chatTime, _, _, "a", chatTime);
 
 			// change the map after "chattime" is over
-			set_task(floatmax(get_cvar_float("mp_chattime"), 2.0), "map_change");
+			// (a second early, or the game goes to its own next map)
+			set_task(floatmax(get_cvar_float("mp_chattime") - 1.0, 1.0), "map_change");
 		}
 
 		new map[MAX_MAPNAME_LEN + 1];
@@ -927,7 +964,8 @@ public event_intermission()
 	g_pauseMapEndManagerTask = true;
 	
 	// change the map after "chattime" is over
-	set_task(floatmax(get_cvar_float("mp_chattime"), 2.0), "map_change");
+	// (a second early, or the game goes to its own next map)
+			set_task(floatmax(get_cvar_float("mp_chattime") - 1.0, 1.0), "map_change");
 
 	return PLUGIN_CONTINUE;
 }
@@ -969,6 +1007,13 @@ public cmd_say(id)
 	arg3[0] = '^0';
 	parse(text, arg1, charsmax(arg1), arg2, charsmax(arg2), arg3, charsmax(arg3));
 
+	// "!rtv" and "/rtv" work like "rtv"
+	new bool:prefixed = (arg1[0] == '!' || arg1[0] == '/');
+	if (prefixed)
+	{
+		copy(arg1, charsmax(arg1), arg1[1]);
+	}
+
 	// if the chat line has more than 2 words, we're not interested at all
 	if (arg3[0] == 0)
 	{
@@ -984,9 +1029,19 @@ public cmd_say(id)
 			}
 			else if (get_pcvar_num(cvar_nomPlayerAllowance))
 			{
-				if (equali(arg1, "noms"))
+				if (equali(arg1, "nominate") || equali(arg1, "nom"))
+				{
+					nomination_attempt(id, arg2);
+					return PLUGIN_HANDLED;
+				}
+				else if (equali(arg1, "noms") || (prefixed && equali(arg1, "nominations")))
 				{
 					nomination_list(id);
+					return PLUGIN_HANDLED;
+				}
+				else if (prefixed && equali(arg1, "nextmap"))
+				{
+					cmd_nextmap(id);
 					return PLUGIN_HANDLED;
 				}
 				else
@@ -1081,7 +1136,10 @@ nomination_attempt(id, nomination[]) // (playerName[], &phraseIdx, matchingSegme
 		default:
 		{
 			// this is kinda sexy; we put up a menu of the matches for them to pick the right one
-			client_print(id, print_chat, "%L", id, "GAL_NOM_MATCHES", nomination);
+			if (nomination[0])
+			{
+				client_print(id, print_chat, "%L", id, "GAL_NOM_MATCHES", nomination);
+			}
 			if (matchCnt == MAX_NOM_MATCH_CNT)
 			{
 				client_print(id, print_chat, "%L", id, "GAL_NOM_MATCHES_MAX", MAX_NOM_MATCH_CNT, MAX_NOM_MATCH_CNT);
@@ -1110,7 +1168,7 @@ public nomination_handleMatchChoice(id, menu, item)
 bool:isNominated(iMap)
 {
 	new bool:bFound = false
-	for( new i = 0; i < g_iNominatedMapsMaxIndex; i++ )
+	for( new i = 0; i < sizeof(g_NominatedMaps); i++ )
 	{
 		if( g_NominatedMaps[i][MapID] == iMap && g_NominatedMaps[i][Tally] > 0 )
 		{
@@ -1124,7 +1182,7 @@ bool:isNominated(iMap)
 getNominatedMapIndex(iMap)
 {
 	new index = -1
-	for( new i = 0; i < g_iNominatedMapsMaxIndex; i++ )
+	for( new i = 0; i < sizeof(g_NominatedMaps); i++ )
 	{
 		if( g_NominatedMaps[i][MapID] == iMap && g_NominatedMaps[i][Tally] > 0 )
 		{
@@ -1301,7 +1359,7 @@ map_nominate(id, idxMap)
 			// Find the first unused slot in the nominated maps list
 			for( i = 0; i < sizeof(g_NominatedMaps); i++ )
 			{
-				if( g_NominatedMaps[i][MapID] < 0 )
+				if( !IsValidNomination(i) )
 				{
 					break;
 				}
@@ -1316,7 +1374,6 @@ map_nominate(id, idxMap)
 		g_NominatedMaps[iNominatedIndex][Tally]++
 		
 		g_PlayerNominations[id][iOpen] = iNominatedIndex;
-		g_iNominatedMapsMaxIndex++;
 		
 		// Announcement
 		if( g_NominatedMaps[iNominatedIndex][Tally] == 1 ) // Just nominated
@@ -1345,7 +1402,7 @@ public nomination_list(id)
 	}
 	else
 	{
-		for( new i = 0; i < g_iNominatedMapsMaxIndex; i++ )
+		for( new i = 0; i < sizeof(g_NominatedMaps); i++ )
 		{
 			if( IsValidNomination(i) ) // filter out maps that lost all its pre-votes
 			{
@@ -1374,6 +1431,13 @@ public nomination_list(id)
 public vote_startDirector(bool:forced)
 {
 	new choicesLoaded, voteDuration;
+
+	if (!g_otherMapCnt)
+	{
+		client_print(0, print_chat, "%L", LANG_PLAYER, "GAL_VOTE_NOMAPS");
+		vote_resetStats();
+		return;
+	}
 	
 	if (g_voteStatus & VOTE_IS_RUNOFF)
 	{
@@ -1393,14 +1457,6 @@ public vote_startDirector(bool:forced)
 		// stop RTV reminders
 		remove_task(TASKID_REMINDER);
 
-		// set nextmap to "voting"
-		if (forced || get_pcvar_num(cvar_endOfMapVote))
-		{
-			new nextMap[32];
-			formatex(nextMap, charsmax(nextMap), "%L", LANG_SERVER, "GAL_NEXTMAP_VOTING");
-			map_setNext(nextMap);
-		}
-	
 		// pause the "end of map" tasks so they don't interfere
 		g_pauseMapEndVoteTask = true;
 		g_pauseMapEndManagerTask = true;
@@ -1540,7 +1596,7 @@ vote_addNominations()
 	
 	// TODO:  get the top 5 nominated maps here.
 	new sortedNominations[sizeof(g_NominatedMaps)][MapTally], j = 0
-	for( new i = 0; i < g_iNominatedMapsMaxIndex; i++ )
+	for( new i = 0; i < sizeof(g_NominatedMaps); i++ )
 	{
 		if( IsValidNomination(i) )
 		{
@@ -1840,10 +1896,10 @@ public vote_display(arg[3])
 		new allowStay = (g_voteStatus & VOTE_IS_EARLY);
 
 		new isRunoff = (g_voteStatus & VOTE_IS_RUNOFF);
-		new bool:allowExtend = !allowStay && ((isRunoff && g_choiceCnt == 1) || (!(g_voteStatus & VOTE_FORCED) && !isRunoff && get_cvar_float("mp_timelimit") < get_pcvar_float(cvar_extendmapMax)));
+		new bool:allowExtend = !allowStay && ((isRunoff && g_choiceCnt == 1) || (!(g_voteStatus & VOTE_FORCED) && !isRunoff && map_mayExtend()));
 		if (get_cvar_num("gal_debug") & 4)
 		{
-			allowExtend = !allowStay && ((isRunoff && g_choiceCnt == 1) || (!isRunoff && get_cvar_float("mp_timelimit") < get_pcvar_float(cvar_extendmapMax)));
+			allowExtend = !allowStay && ((isRunoff && g_choiceCnt == 1) || (!isRunoff && map_mayExtend()));
 		}
 		
 		// add the header
@@ -2172,13 +2228,6 @@ public vote_expire()
 
 		if (idxWinner == g_choiceCnt)
 		{
-			if (get_pcvar_num(cvar_endOfMapVote))
-			{
-				new nextMap[32];
-				formatex(nextMap, charsmax(nextMap), "%L", LANG_SERVER, "GAL_NEXTMAP_UNKNOWN");
-				map_setNext(nextMap);
-			}
-
 			// restart map end vote task			
 			g_pauseMapEndVoteTask = false;
 
@@ -2223,14 +2272,12 @@ public vote_expire()
 	
 	g_refreshVoteStatus = true;
 	
-	new playerCnt = get_realplayersnum();
-
 	// vote is no longer in progress
 	g_voteStatus &= ~VOTE_IN_PROGRESS;
 
 	if (g_handleMapChange)
 	{
-		if ((g_voteStatus & VOTE_FORCED || (playerCnt == 1 && idxWinner < g_choiceCnt) || playerCnt == 0) && !(get_cvar_num("gal_debug") & 4))
+		if (g_voteStatus & VOTE_FORCED && !(get_cvar_num("gal_debug") & 4))
 		{
 			// tell the map we need to finish up
 			set_task(2.0, "map_manageEnd");
@@ -2241,6 +2288,12 @@ public vote_expire()
 			g_pauseMapEndManagerTask = false;
 		}
 	}
+}
+
+bool:map_mayExtend()
+{
+	new Float:limit = get_cvar_float("mp_timelimit");
+	return limit > 0.0 && limit < g_originalTimelimit + g_extends * get_pcvar_float(cvar_extendmapStep) - 0.5;
 }
 
 map_extend()
@@ -2734,7 +2787,7 @@ public client_disconnected(id)
 			
 			if( g_NominatedMaps[idxMap][Tally] <= 0 )
 			{
-				ArrayGetString(g_nominationMap, idxMap, mapName, charsmax(mapName));
+				ArrayGetString(g_nominationMap, g_NominatedMaps[idxMap][MapID], mapName, charsmax(mapName));
 				nominationCnt++;
 				format(nominatedMaps, charsmax(nominatedMaps), "%s%s, ", nominatedMaps, mapName);
 			}
@@ -2864,7 +2917,6 @@ nomination_clearAll()
 		g_NominatedMaps[i][MapID] = -1
 		g_NominatedMaps[i][Tally] = 0
 	}
-	g_iNominatedMapsMaxIndex = 0;
 }
 
 map_announceNomination(id, map[])
@@ -2943,4 +2995,57 @@ dbg_log(const mode, const text[] = "", {Float,Sql,Result,_}:...)
 	}
 	// not needed but gets rid of stupid compiler error
 	if (text[0] == 0) return;
+}
+
+settings_load()
+{
+	new path[128];
+	get_configsdir(path, charsmax(path));
+	add(path, charsmax(path), "/map_vote.json");
+
+	new JSON:root = json_parse(path, true, true);
+	if (root == Invalid_JSON)
+	{
+		log_amx("Map vote: %s is missing or is not valid JSON, the defaults are used", path);
+	}
+
+	set_pcvar_num(cvar_endOfMapVote, settings_flag(root, "vote.end_of_map", true));
+	g_voteStart = settings_number(root, "vote.start_seconds", 150, 60, 600);
+	set_pcvar_num(cvar_voteDuration, settings_number(root, "vote.seconds", 15, 5, 30));
+	set_pcvar_num(cvar_voteMapChoiceCnt, settings_number(root, "vote.maps", 5, 2, MAX_MAPS_IN_VOTE));
+	set_pcvar_num(cvar_banRecent, settings_number(root, "vote.exclude", 2, 0, MAX_RECENT_MAP_CNT));
+	g_extends = settings_number(root, "vote.extends", 1, 0, 10);
+	set_pcvar_num(cvar_extendmapStep, settings_number(root, "vote.extend_minutes", 10, 1, 60));
+	set_pcvar_num(cvar_runoffEnabled, settings_flag(root, "vote.runoff", false));
+	set_pcvar_num(cvar_voteAnnounceChoice, settings_flag(root, "vote.show_choices", true));
+	set_pcvar_num(cvar_soundsMute, settings_flag(root, "vote.sounds", true) ? 0 : 15);
+
+	set_pcvar_num(cvar_rtvCommands, settings_flag(root, "rtv.enabled", true) ? RTV_CMD_STANDARD | RTV_CMD_SHORTHAND : 0);
+	set_pcvar_float(cvar_rtvRatio, settings_number(root, "rtv.percent", 60, 1, 100) / 100.0);
+	set_pcvar_num(cvar_rtvWait, settings_number(root, "rtv.wait_minutes", 1, 0, 60));
+	set_pcvar_num(cvar_rtvReminder, settings_number(root, "rtv.reminder_minutes", 2, 0, 30));
+
+	set_pcvar_num(cvar_nomPlayerAllowance, settings_number(root, "nominations.per_player", 1, 0, MAX_NOMINATION_CNT));
+	set_pcvar_string(cvar_nomMapFile, "mapcycle.txt");
+
+	// Ending on a round would turn the time limit off, and Deathmatch has no rounds.
+	set_pcvar_num(cvar_endOnRound, 0);
+	set_pcvar_num(cvar_voteWeight, 1);
+
+	if (root != Invalid_JSON)
+	{
+		json_free(root);
+	}
+}
+
+settings_number(JSON:root, const name[], fallback, low, high)
+{
+	return root != Invalid_JSON && json_object_has_value(root, name, JSONNumber, true)
+		? clamp(json_object_get_number(root, name, true), low, high) : fallback;
+}
+
+bool:settings_flag(JSON:root, const name[], bool:fallback)
+{
+	return root != Invalid_JSON && json_object_has_value(root, name, JSONBoolean, true)
+		? json_object_get_bool(root, name, true) : fallback;
 }

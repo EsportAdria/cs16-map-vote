@@ -1,0 +1,23 @@
+{
+  "vote": {
+    "end_of_map": true,
+    "start_seconds": 150,
+    "seconds": 15,
+    "maps": 5,
+    "exclude": 2,
+    "extends": 1,
+    "extend_minutes": 10,
+    "runoff": false,
+    "show_choices": true,
+    "sounds": true
+  },
+  "rtv": {
+    "enabled": true,
+    "percent": 60,
+    "wait_minutes": 1,
+    "reminder_minutes": 2
+  },
+  "nominations": {
+    "per_player": 1
+  }
+}
